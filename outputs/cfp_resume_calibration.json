@@ -1,0 +1,51 @@
+{
+  "weights": {
+    "schedule": 2.0,
+    "quality_win": 0.5,
+    "bad_loss": 0.0,
+    "third_loss": 1.0,
+    "power": 0.5
+  },
+  "candidate_count": 324,
+  "baseline": {
+    "development": {
+      "rank_error": 6.5211941377427545,
+      "at_large_agreement": 0.7222222222222222,
+      "snapshots": 51
+    },
+    "validation": {
+      "rank_error": 6.801958194289952,
+      "at_large_agreement": 0.7142857142857143,
+      "snapshots": 6
+    },
+    "holdout": {
+      "rank_error": 7.348591027067112,
+      "at_large_agreement": 0.5714285714285714,
+      "snapshots": 6
+    }
+  },
+  "candidate": {
+    "development": {
+      "rank_error": 5.409290591983509,
+      "at_large_agreement": 0.8333333333333334,
+      "snapshots": 51
+    },
+    "validation": {
+      "rank_error": 4.099624460256645,
+      "at_large_agreement": 0.8571428571428571,
+      "snapshots": 6
+    },
+    "holdout": {
+      "rank_error": 4.930864099440295,
+      "at_large_agreement": 0.8571428571428571,
+      "snapshots": 6
+    }
+  },
+  "limitations": [
+    "Historical opponent power is frozen from preseason-available profiles, not today's ratings.",
+    "Unranked committee positions are censored at 26; error includes lower bounds for false top-25 teams.",
+    "Historical baseline is a completed-games reconstruction of v2; archived probability snapshots are unavailable.",
+    "Historical evaluation measures committee ordering and final at-large field overlap, not Brier score or probability calibration."
+  ],
+  "historical_gate_passed": true
+}

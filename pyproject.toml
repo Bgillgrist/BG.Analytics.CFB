@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bga-cfb-betting"
+version = "0.1.0"
+description = "Point-in-time college football betting analysis and classification history"
+requires-python = ">=3.11"
+dependencies = ["numpy>=1.26,<3", "pandas>=2.2,<4", "psycopg[binary]>=3.2,<4", "requests>=2.31,<3", "scikit-learn>=1.4,<2", "xgboost>=2.1,<4"]
+
+[project.scripts]
+cfb-betting = "cfb_betting.__main__:main"
+
+[tool.setuptools.packages.find]
+include = ["cfb_betting*"]
+
+[tool.setuptools.package-data]
+cfb_betting = ["schema.sql"]

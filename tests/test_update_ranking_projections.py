@@ -100,3 +100,66 @@ class RankingProjectionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _projection_fixture(*, future=False):
+    games = pd.DataFrame([
+        dict(gameid='conference', week=1, gamedate=date(2026, 9, 1),
+             seasontype='regular', hometeam='Conference winner', awayteam='Conference loser',
+             homeconference='ACC', awayconference='ACC', homeclassification='fbs',
+             awayclassification='fbs', conferencegame=True, homepoints=35, awaypoints=7,
+             homewinprob=1.0),
+        dict(gameid='fcs', week=1, gamedate=date(2026, 9, 1),
+             seasontype='regular', hometeam='Notre Dame', awayteam='FCS opponent',
+             homeconference='FBS Independents', awayconference='FCS', homeclassification='fbs',
+             awayclassification='fcs', conferencegame=False, homepoints=35, awaypoints=7,
+             homewinprob=1.0),
+    ])
+    if future:
+        games.loc[1, ['homepoints', 'awaypoints']] = None
+        games.loc[1, 'gamedate'] = date(2026, 11, 1)
+        games.loc[1, 'homewinprob'] = 0.75
+    snapshot = job.build_game_snapshot(
+        game_data=games.drop(columns='homewinprob'),
+        predictions=games[['gameid', 'homewinprob']], run_date=date(2026, 10, 1),
+    )
+    return dict(
+        season=2026, run_date=date(2026, 10, 1), run_type='manual', model_version='test',
+        game_prediction_run_id='test', games=snapshot, rankings=pd.DataFrame(),
+        advanced=pd.DataFrame(), recruiting=pd.DataFrame(), talent=pd.DataFrame(),
+        returning=pd.DataFrame(), notes=None, poll_through_week=None,
+    )
+
+
+def test_completed_fcs_game_counts_in_ranking_resume():
+    records = job.build_ranking_projection_records(**_projection_fixture())
+    by_team = {r['team']: r for r in records}
+    assert 'FCS opponent' not in by_team
+    assert by_team['Notre Dame']['current_wins'] == 1.0
+    assert by_team['Notre Dame']['current_losses'] == 0.0
+    assert by_team['Notre Dame']['projected_wins'] == 1.0
+    assert by_team['Notre Dame']['strength_of_schedule'] is not None
+
+
+def test_unplayed_fcs_game_counts_in_expected_wins():
+    records = job.build_ranking_projection_records(**_projection_fixture(future=True))
+    nd = next(r for r in records if r['team'] == 'Notre Dame')
+    assert nd['current_wins'] == 0.0
+    assert nd['projected_wins'] == 0.75
+    assert nd['projected_losses'] == 0.25
+
+
+def test_independent_is_not_penalized_for_absent_conference_schedule():
+    from unittest.mock import patch
+
+    # Give perfect nonconference resume components full marks. The independent's
+    # conference-win component remains zero because it cannot earn those wins.
+    def percentile(values, teams, **kwargs):
+        return {team: 100.0 if values.get(team) else 0.0 for team in teams}
+
+    with patch.object(job, '_percentile_scores', side_effect=percentile):
+        records = job.build_ranking_projection_records(**_projection_fixture())
+    by_team = {r['team']: r for r in records}
+    assert by_team['Notre Dame']['projected_conference_wins'] == 0.0
+    assert by_team['Notre Dame']['projected_resume_score'] == 100.0
+    assert by_team['Conference winner']['projected_resume_score'] == 100.0

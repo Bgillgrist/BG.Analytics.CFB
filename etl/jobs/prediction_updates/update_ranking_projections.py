@@ -427,7 +427,7 @@ def _poll_through_week_from_env() -> int | None:
 
 def _model_version_label(game_model_version: str | None) -> str:
     suffix = game_model_version or "unknown_game_model"
-    return f"ranking_projection_2026+{suffix}"
+    return f"ranking_projection_2026_v2+{suffix}"
 
 
 def _comparable_run_types(run_type: str) -> tuple[str, ...]:
@@ -1104,7 +1104,9 @@ def build_ranking_projection_records(
     if not teams:
         raise RuntimeError("No FBS teams found for ranking projection.")
 
-    metrics = build_team_metrics(games, teams)
+    # Include FCS opponents so FBS records and expected wins cover the same
+    # schedule used by the season simulation. Only FBS teams are ranked below.
+    metrics = build_team_metrics(games, profiles["team"].tolist())
     support = build_supporting_scores(
         teams=teams,
         season=season,
@@ -1144,17 +1146,27 @@ def build_ranking_projection_records(
         projected_resume_score = (
             projected_win_pct_scores[team] * 0.30
             + projected_win_total_scores[team] * 0.26
-            + projected_conference_scores[team] * 0.14
             + sos_scores[team] * 0.18
             + remaining_sos_scores[team] * 0.12
         )
         preseason_resume_score = (
             projected_win_total_scores[team] * 0.36
             + projected_win_pct_scores[team] * 0.22
-            + projected_conference_scores[team] * 0.12
             + power_score * 0.20
             + sos_scores[team] * 0.10
         )
+        has_conference_schedule = (
+            metrics[team]["projected_conference_wins"]
+            + metrics[team]["projected_conference_losses"]
+        ) > 0
+        if has_conference_schedule:
+            projected_resume_score += projected_conference_scores[team] * 0.14
+            preseason_resume_score += projected_conference_scores[team] * 0.12
+        else:
+            # Independents have no conference record to evaluate. Reweight the
+            # available resume components instead of treating that as failure.
+            projected_resume_score /= 0.86
+            preseason_resume_score /= 0.88
         current_games_played = metrics[team]["current_wins"] + metrics[team]["current_losses"]
         in_season_weight = min(current_games_played / 5.0, 1.0)
         resume_score = (

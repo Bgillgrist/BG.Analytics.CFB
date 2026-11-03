@@ -459,6 +459,16 @@ CFP columns:
 - `national_championship_game_prob`: probability of reaching the national championship game.
 - `national_champion_prob`: probability of winning the national championship.
 
+CFP model behavior (`ranking_projection_2026_v2` / `season_sim_2026_v2`):
+
+- Ranking records include FBS-versus-FCS games, matching the season simulator's regular-season win baseline.
+- For teams without conference games, projected and preseason resume scores redistribute the conference-record weight proportionally across their other components.
+- The simulated win adjustment compares regular-season wins with projected regular-season wins. Conference champions receive the separate championship bonus, without another win-adjustment bonus for the title game.
+- Automatic bids go to the ACC, Big Ten, Big 12, and SEC champions, plus the highest-ranked conference champion from the American Athletic, Conference USA, Mid-American, Mountain West, Pac-12, or Sun Belt. Other teams from those six conferences remain eligible for at-large selection.
+- Notre Dame receives an automatic bid when ranked in the simulated top 12. The remaining places are filled in simulated ranking order, with 12 teams selected and four first-round byes.
+
+After deploying these model versions, refresh ranking projections before season predictions so both snapshots use the corrected calculation. Existing snapshot rows retain their historical results.
+
 Other probability columns:
 
 - `bowl_eligible_prob`: probability of at least six regular-season wins.
@@ -577,3 +587,84 @@ For probabilities, values are stored as `0.0` to `1.0`. Format as percentages in
 For rankings, lower is better. Use `NULLS LAST` when sorting rank columns.
 
 For season probabilities, remember that conference champion logic is simulated first, then CFP selection and bracket simulation are applied on top of each simulated season.
+
+## CFP résumé selection candidate (v3)
+
+`season_sim_2026_v3_resume` replaces the v2 selection score with regular-season
+win equivalents. The selected transparent weights are:
+
+```text
+regular-season wins
++ 2.0 × mean opponent power percentile
++ 0.5 × wins over frozen top-25 FBS opponents
+− 1.0 × max(regular-season losses − 2, 0)
++ 0.5 × own power percentile
+```
+
+The bounded historical search also considered an additional bad-loss penalty
+of 0, 0.5, or 1 win equivalent; the selected weight is zero. Bad losses remain
+available as diagnostic features. A zero weight does not erase the lost win or
+regular-season loss penalty.
+
+Power percentiles use tied average ranks among known FBS ratings in the linked
+ranking snapshot. Unknown FBS ratings receive neutral power and neither a
+quality-opponent flag nor a weak-opponent flag. FCS opponents receive zero
+schedule power, cannot earn quality-win credit, and count as weak opponents.
+Quality-opponent ties at the top-25 cutoff are included. These categories stay
+fixed throughout every simulation. No current or simulated playoff ranking
+feeds back into opponent quality.
+
+Four or more regular-season losses exclude a team from at-large qualification
+and Notre Dame's top-12 guarantee. Guaranteed conference-champion bids remain
+eligible regardless of regular-season losses. Championship games are identified
+by regular-season championship notes and same-conference FBS participants;
+`conferencegame` can be false in source data. Such games are removed from the
+regular-season record. Completed title games use their actual participants and
+winner, and their result is added exactly once to total projected wins/losses.
+Missing explicit games continue to use synthetic conference title simulations.
+
+CFP membership, seeding, `projected_cfp_ranking`, and `resume_ranking` use the
+new score. Projected CFP/resume ranks include FBS teams only and rank the mean
+selection score. The CFP bracket still uses the previous matchup score scale,
+including its existing expected-win adjustments. Changing selection-score units
+does not silently change the game-probability formula. Database columns and
+snapshot relationships do not change; the linked ranking query additionally
+loads the existing `power_score` column. Existing historical snapshots stay intact.
+
+A field with fewer than 12 eligible teams raises an error instead of filling
+vacancies with four-loss at-large teams. Offline diagnostics can receive the
+simulated résumé arrays and final selection flags through the optional
+`diagnostics` callback; this is not stored in the database.
+
+### Offline evaluation
+
+```bash
+python -m etl.analysis.evaluate_cfp_resume --output outputs/cfp_resume_calibration
+python -m etl.analysis.replay_cfp_resume \
+  --snapshot outputs/cfp_resume_inputs.json \
+  --benchmarks outputs/cfp_resume_benchmarks.json \
+  --calibration outputs/cfp_resume_calibration.json
+```
+
+The first command searches 324 combinations, using 2015–2023 for development,
+2024 for candidate selection, and 2025 only for the final check. Selection uses
+2024 committee-ranking error, then at-large agreement, then fewer nonzero and
+smaller weights. Historical final fields apply four-team rules before 2024 and
+the five-highest-champions format in 2024–2025, not the 2026 power-conference and
+Notre Dame guarantees. Only game results before the committee poll week and
+preseason-available supporting profiles are used; current-season advanced stats
+are excluded. Unranked teams have censored positions, so false top-25 entries
+contribute only their minimum known ranking error.
+
+The historical baseline reconstructs v2 completed-résumé ordering because the
+local data does not contain archived as-of game forecasts. These checks establish
+ranking/field agreement, not historical probability calibration. They cannot be
+presented as a Brier-score backtest or proof of profitable betting edges.
+
+The replay uses trusted local JSON inputs and dated ESPN/BetMGM observations
+from the preceding review. It compares all 324 combinations using the same
+10,000 game and conference-championship outcomes. It asserts that upstream
+outcomes match the prior corrected baseline and that the vectorized audit
+selector matches the production selector. Benchmark gaps are diagnostics and
+never choose the weights. Both historical and benchmark gates are reported;
+no command deploys code or writes prediction rows.

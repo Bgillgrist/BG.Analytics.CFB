@@ -256,6 +256,11 @@ def _replace_season_partition(
             cur.execute("SELECT COUNT(*) FROM public.game_data WHERE season=%s;", (season,))
             inserted = int(cur.fetchone()[0])
 
+            # Preserve score corrections for saved betting forecasts in this same
+            # transaction. This is a no-op until the additive betting schema exists.
+            from cfb_betting.store import audit_outcomes
+            audit_outcomes(conn)
+
             cur.execute("COMMIT;")
             return deleted, inserted
 

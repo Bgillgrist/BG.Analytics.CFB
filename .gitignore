@@ -28,6 +28,11 @@ env/
 *.tmp
 *.bak
 
+# Shared package build artifacts
+build/
+dist/
+*.egg-info/
+
 # --- Testing ---
 .Model Testing/
 

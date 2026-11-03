@@ -19,13 +19,14 @@ import sys
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 import numpy as np
 import pandas as pd
 import psycopg
 
 from etl.common_config import load_config
+from etl.jobs.prediction_updates.cfp_resume import frozen_power_inputs, ranked_indices, resume_scores
 from etl.jobs.prediction_updates.conference_championship_rules import (
     SEC_RELATIVE_OFFENSE_CAP,
     select_conference_championship_teams,
@@ -396,6 +397,7 @@ SELECT
     projected_cfp_ranking,
     projected_end_cfp_ranking,
     projected_end_cfp_score,
+    power_score,
     projected_wins,
     projected_conference_wins,
     team_strength,
@@ -412,6 +414,7 @@ SELECT
     CAST(gd.startdate AS date) AS gamedate,
     gd.seasontype,
     gd.conferencegame,
+    gd.notes,
     gd.hometeam,
     gd.awayteam,
     LOWER(gd.homeclassification) AS homeclassification,
@@ -473,7 +476,7 @@ def _rng_from_env(season: int) -> np.random.Generator:
 
 def _model_version_label(ranking_model_version: str | None = None) -> str:
     suffix = ranking_model_version or "unknown_ranking_projection"
-    return f"season_sim_2026+{suffix}"
+    return f"season_sim_2026_v3_resume+{suffix}"
 
 
 def _comparable_run_types(run_type: str) -> tuple[str, ...]:
@@ -730,18 +733,22 @@ def _is_completed_as_of(games: pd.DataFrame, run_date: date) -> pd.Series:
 
 def _regular_season_games(preds: pd.DataFrame) -> pd.DataFrame:
     season_type = preds["seasontype"].fillna("").astype(str).str.lower()
-    return preds[season_type.eq("regular")].copy()
+    return preds[season_type.eq("regular") & ~_conference_championship_mask(preds)].copy()
 
 
-def _has_explicit_fbs_championship_games(games: pd.DataFrame) -> bool:
+def _conference_championship_mask(games: pd.DataFrame) -> pd.Series:
     notes = games.get("notes", pd.Series("", index=games.index)).fillna("").astype(str).str.lower()
     same_conference = games["homeconference"].fillna("") == games["awayconference"].fillna("")
     both_fbs = (
         games["homeclassification"].fillna("").astype(str).str.lower().eq("fbs")
         & games["awayclassification"].fillna("").astype(str).str.lower().eq("fbs")
     )
-    conference_game = games["conferencegame"].map(_is_truthy)
-    return bool((notes.str.contains("championship") & same_conference & both_fbs & conference_game).any())
+    regular = games["seasontype"].fillna("").astype(str).str.lower().eq("regular")
+    return notes.str.contains("championship") & same_conference & both_fbs & regular
+
+
+def _has_explicit_fbs_championship_games(games: pd.DataFrame) -> bool:
+    return bool(_conference_championship_mask(games).any())
 
 
 def _rank_desc(values: np.ndarray) -> np.ndarray:
@@ -896,6 +903,7 @@ def _select_cfp_field(
     conferences: list[Any],
     team_names: list[str],
     ranking_scores: np.ndarray,
+    regular_season_losses: np.ndarray,
 ) -> tuple[list[int], list[int], list[int]]:
     rank_order = {idx: rank + 1 for rank, idx in enumerate(ranked_fbs)}
     champion_indices = [idx for idx in ranked_fbs if bool(conference_champion_row[idx])]
@@ -913,7 +921,7 @@ def _select_cfp_field(
 
     group_candidates = [
         idx
-        for idx in ranked_fbs
+        for idx in champion_indices
         if conferences[idx] in CFP_GROUP_AUTO_CONFERENCES
     ]
     if group_candidates:
@@ -924,14 +932,17 @@ def _select_cfp_field(
         notre_dame_idx is not None
         and notre_dame_idx in rank_order
         and rank_order[notre_dame_idx] <= 12
+        and regular_season_losses[notre_dame_idx] < 4
     ):
         auto_bids.append(notre_dame_idx)
 
     auto_bids = list(dict.fromkeys(auto_bids))
     auto_set = set(auto_bids)
     at_large_slots = max(0, 12 - len(auto_bids))
-    at_large = [idx for idx in ranked_fbs if idx not in auto_set][:at_large_slots]
+    at_large = [idx for idx in ranked_fbs if idx not in auto_set and regular_season_losses[idx] < 4][:at_large_slots]
     playoff = auto_bids + at_large
+    if len(playoff) != 12 or len(set(playoff)) != 12:
+        raise RuntimeError("CFP selection requires 12 unique eligible teams; four-loss teams cannot fill at-large vacancies.")
 
     auto_set = set(auto_bids)
 
@@ -1051,8 +1062,10 @@ def build_season_prediction_records(
     simulations: int,
     notes: str | None,
     rng: np.random.Generator,
+    diagnostics: Callable[[dict[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     games = _regular_season_games(preds)
+    explicit_titles = preds[_conference_championship_mask(preds)]
     if games.empty:
         raise RuntimeError(f"No regular-season games available for season {season}.")
 
@@ -1064,10 +1077,13 @@ def build_season_prediction_records(
     classification = profiles["classification"].fillna("").astype(str).str.lower().to_numpy()
     conferences = profiles["conference"].astype(object).where(pd.notna(profiles["conference"]), None).tolist()
     fbs_mask = classification == "fbs"
+    power, quality_opponent, weak_opponent = frozen_power_inputs(team_names, fbs_mask, ranking_projection)
     output_indices = np.where(fbs_mask)[0]
 
     wins = np.zeros((simulations, n_teams), dtype=np.int16)
     losses = np.zeros((simulations, n_teams), dtype=np.int16)
+    quality_wins = np.zeros((simulations, n_teams), dtype=np.int16)
+    bad_losses = np.zeros((simulations, n_teams), dtype=np.int16)
     adjusted_total_wins = np.zeros((simulations, n_teams), dtype=np.int16)
     fcs_wins_counted = np.zeros((simulations, n_teams), dtype=np.int16)
     fbs_wins = np.zeros((simulations, n_teams), dtype=np.int16)
@@ -1130,6 +1146,10 @@ def build_season_prediction_records(
         losses[:, home_idx] += ~home_win
         wins[:, away_idx] += ~home_win
         losses[:, away_idx] += home_win
+        quality_wins[:, home_idx] += home_win & quality_opponent[away_idx]
+        quality_wins[:, away_idx] += ~home_win & quality_opponent[home_idx]
+        bad_losses[:, home_idx] += ~home_win & weak_opponent[away_idx]
+        bad_losses[:, away_idx] += home_win & weak_opponent[home_idx]
 
         home_classification = str(game.get("homeclassification") or "").lower()
         away_classification = str(game.get("awayclassification") or "").lower()
@@ -1229,7 +1249,6 @@ def build_season_prediction_records(
     total_losses = losses.copy()
     championship_game_appearance = np.zeros((simulations, n_teams), dtype=bool)
     conference_champion = np.zeros((simulations, n_teams), dtype=bool)
-    add_synthetic_conference_championship = not _has_explicit_fbs_championship_games(games)
     sec_relative_scoring_margin = _build_sec_relative_scoring_margins(
         conference_game_scores_by_sim,
         n_teams,
@@ -1259,6 +1278,9 @@ def build_season_prediction_records(
         if len(conf_indices) < 2:
             continue
 
+        known_title = explicit_titles[explicit_titles["homeconference"].eq(conference)]
+        completed_title = known_title[_is_completed_as_of(known_title, run_date)]
+        title = completed_title.iloc[-1] if not completed_title.empty else None
         for sim in range(simulations):
             rule_rng = random.Random(int(rng.integers(0, 2**32 - 1)))
             team_records = []
@@ -1293,6 +1315,8 @@ def build_season_prediction_records(
                 team_records,
                 rule_rng,
             )
+            if title is not None:
+                first_team, second_team = title["hometeam"], title["awayteam"]
             first_idx = team_to_idx[first_team]
             second_idx = team_to_idx[second_team]
             championship_game_appearance[sim, first_idx] = True
@@ -1316,13 +1340,14 @@ def build_season_prediction_records(
                 team_metrics,
                 rule_rng,
             )
+            if title is not None:
+                champion_team = title["hometeam"] if title["homepoints"] > title["awaypoints"] else title["awayteam"]
             champion_idx = team_to_idx[champion_team]
             runner_up_idx = second_idx if champion_idx == first_idx else first_idx
             conference_champion[sim, champion_idx] = True
 
-            if add_synthetic_conference_championship:
-                total_wins[sim, champion_idx] += 1
-                total_losses[sim, runner_up_idx] += 1
+            total_wins[sim, champion_idx] += 1
+            total_losses[sim, runner_up_idx] += 1
 
     playoff = np.zeros((simulations, n_teams), dtype=bool)
     cfp_bye = np.zeros((simulations, n_teams), dtype=bool)
@@ -1332,6 +1357,16 @@ def build_season_prediction_records(
     national_champion = np.zeros((simulations, n_teams), dtype=bool)
 
     fbs_indices = output_indices
+    schedule_power = np.array([_safe_mean([power[opp] for opp in opponents]) or 0.0 for opponents in opponent_lists])
+    selection_scores = resume_scores(wins, losses, schedule_power, quality_wins, bad_losses, power)
+    if diagnostics is not None:
+        diagnostics({
+            "team_names": team_names, "fbs_indices": fbs_indices,
+            "conferences": conferences, "conference_champion": conference_champion,
+            "wins": wins, "losses": losses, "schedule_power": schedule_power,
+            "quality_wins": quality_wins, "bad_losses": bad_losses, "power": power,
+            "playoff": playoff, "cfp_at_large": cfp_at_large, "cfp_auto_bid": cfp_auto_bid,
+        })
     final_expected_wins = total_wins.mean(axis=0)
     resume_score = (
         final_expected_wins * 100.0
@@ -1365,22 +1400,27 @@ def build_season_prediction_records(
         )
 
     for sim in range(simulations):
-        ranking_score = (
+        matchup_score = (
             base_ranking_scores
-            + (total_wins[sim].astype(float) - expected_total_wins) * 8.5
+            # The ranking snapshot projects regular-season wins. Compare that
+            # with regular-season outcomes; the title bonus is applied below.
+            + (wins[sim].astype(float) - expected_total_wins) * 8.5
             + (conference_wins[sim].astype(float) - expected_conference_wins) * 1.5
             + conference_champion[sim].astype(float) * 7.5
             + team_strength * 2.0
             + sos_for_rank * 1.5
             + rng.random(n_teams) * 0.001
         )
-        ranked_fbs = fbs_indices[np.argsort(-ranking_score[fbs_indices])].tolist()
+        # Matchup probabilities keep their existing score scale. CFP membership
+        # and seeding use an independent score in regular-season win units.
+        ranked_fbs = ranked_indices(selection_scores[sim], fbs_indices, team_names)
         seeded, auto_indices, at_large_indices = _select_cfp_field(
             ranked_fbs=ranked_fbs,
             conference_champion_row=conference_champion[sim],
             conferences=conferences,
             team_names=team_names,
-            ranking_scores=ranking_score,
+            ranking_scores=selection_scores[sim],
+            regular_season_losses=losses[sim],
         )
         if auto_indices:
             cfp_auto_bid[sim, auto_indices] = True
@@ -1392,7 +1432,7 @@ def build_season_prediction_records(
 
         title_game_indices, champion_idx = _simulate_cfp_bracket(
             seeded,
-            ranking_scores=ranking_score,
+            ranking_scores=matchup_score,
             team_strength=team_strength,
             total_wins=total_wins,
             sim=sim,
@@ -1404,8 +1444,9 @@ def build_season_prediction_records(
             national_champion[sim, champion_idx] = True
 
     ap_ranks = _rank_desc(base_ranking_scores + playoff.mean(axis=0) * 5.0)
-    cfp_ranks = _rank_desc(base_ranking_scores + playoff.mean(axis=0) * 20.0 + cfp_bye.mean(axis=0) * 10.0)
-    resume_ranks = _rank_desc(resume_score)
+    cfp_ranks = np.full(n_teams, len(fbs_indices) + 1, dtype=int)
+    cfp_ranks[fbs_indices] = _rank_desc(selection_scores[:, fbs_indices].mean(axis=0))
+    resume_ranks = cfp_ranks
 
     records: list[dict[str, Any]] = []
     for idx in output_indices:
