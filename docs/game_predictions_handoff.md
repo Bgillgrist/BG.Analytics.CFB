@@ -40,6 +40,7 @@ Manual workflow dispatch exposes:
 
 - `season`: optional season override.
 - `prediction_run_type`: `manual` or `backfill`.
+- `game_predictions_only`: publishes a game snapshot without refreshing sources or downstream projections.
 
 Scheduled nightly runs set `GAME_PREDICTION_RUN_TYPE=nightly`. Manual dispatch sets it to the selected value.
 

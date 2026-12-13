@@ -26,7 +26,7 @@ pull_neon <- function(end_year,start_year=2015L,as_of) {
                           (season<end_year | day<as_of)]
   games <- games[season==end_year | valid_result]
   games[, actual_home_margin:=ifelse(valid_result,homepoints-awaypoints,NA_real_)]
-  games[!valid_result,`:=`(homepoints=NA_real_,awaypoints=NA_real_)]
+  games[valid_result == FALSE,`:=`(homepoints=NA_real_,awaypoints=NA_real_)]
   games[season==end_year,day:=pmin(day,as_of)]
   games[,feature_cutoff:=day]
   stats <- as.vector(outer(c("offense_","defense_"),c("ppa","successrate","explosiveness",

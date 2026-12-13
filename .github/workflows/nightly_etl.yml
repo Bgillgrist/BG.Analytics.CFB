@@ -11,6 +11,10 @@ on:
         required: false
         type: string
         default: ""
+      game_predictions_only:
+        description: "Run only the game prediction snapshot job"
+        type: boolean
+        default: false
       game_prediction_model:
         description: "Model for game snapshots"
         required: false
@@ -45,6 +49,7 @@ jobs:
           pip install -r etl/requirements.txt
 
       - name: Run nightly season refresh
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -52,6 +57,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_current_season
 
       - name: Update team advanced season stats
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -59,6 +65,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_team_advanced_stats
 
       - name: Update team advanced game stats
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -66,6 +73,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_team_advanced_game_stats
 
       - name: Update rankings
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -73,6 +81,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_rankings
 
       - name: Update betting odds table
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -80,6 +89,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_betting_odds
 
       - name: Update FPI ratings table
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -87,12 +97,14 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_fpi
 
       - name: Update TeamRankings predictive ratings table
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           SEASON: ${{ github.event.inputs.season }}
         run: python -m etl.jobs.nightly_data_updates.update_teamrankings_predictive
 
       - name: Update transfer portal table
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -107,7 +119,7 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y libpq-dev libcurl4-openssl-dev
-          Rscript -e 'install.packages(c("data.table", "DBI", "RPostgres", "httr2", "jsonlite"), repos="https://cloud.r-project.org")'
+          Rscript -e 'packages <- c("data.table", "DBI", "RPostgres", "httr2", "jsonlite"); install.packages(packages, Ncpus=2L); stopifnot(all(vapply(packages, requireNamespace, logical(1), quietly=TRUE)))'
 
       - name: Cache CFBD data for ridge forecasting
         uses: actions/cache@v4
@@ -126,6 +138,7 @@ jobs:
         run: python -m etl.jobs.prediction_updates.update_game_predictions_full
 
       - name: Update team rating snapshots
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           SEASON: ${{ github.event.inputs.season }}
@@ -133,6 +146,7 @@ jobs:
         run: python -m etl.jobs.prediction_updates.update_team_ratings_full
 
       - name: Update ranking projection snapshots
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           SEASON: ${{ github.event.inputs.season }}
@@ -140,6 +154,7 @@ jobs:
         run: python -m etl.jobs.prediction_updates.update_ranking_projections
 
       - name: Update season prediction snapshots
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           SEASON: ${{ github.event.inputs.season }}
