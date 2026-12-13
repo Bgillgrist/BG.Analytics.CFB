@@ -41,8 +41,15 @@ Manual workflow dispatch exposes:
 - `season`: optional season override.
 - `prediction_run_type`: `manual` or `backfill`.
 - `game_predictions_only`: publishes a game snapshot without refreshing sources or downstream projections.
+- `ensure_game_coverage`: fills and verifies game predictions starting in 2021. It skips upstream refreshes and other projections.
 
 Scheduled nightly runs set `GAME_PREDICTION_RUN_TYPE=nightly`. Manual dispatch sets it to the selected value.
+
+### Historical coverage
+
+The coverage job writes retrospective FBS and FCS forecasts under `run_type='backfill'`, separately from the live snapshots. It trains on earlier seasons and uses information from before the Eastern calendar day of each historical matchup. The 2021–2023 calibration uses earlier rolling folds beginning in 2018. For 2024 and later, the deployed calibration keeps its original 2021 start. FCS coverage uses the legacy model family without sportsbook inputs and with prior-season training. Published and newly reconstructed forecasts are distinguishable by run type and creation time.
+
+The job fills missing snapshots and checks each scheduled future season in Neon against its latest live snapshot. It reports undated schedule records and fails if valid completed games or dated upcoming games remain uncovered. The check covers games loaded into Neon.
 
 ### BG.2027.Ridge
 

@@ -605,16 +605,30 @@ def process_prediction_snapshot(
     model: str = "ridge",
     pg_dsn: str | None = None,
 ) -> tuple[uuid.UUID, int, str]:
-    run_id = uuid.uuid4()
-    print(f"Prediction run id: {run_id}")
-    print(f"Run date/type: {run_date} / {run_type}")
-    if target_game_date is not None:
-        print(f"Backfill target game date: {target_game_date}")
-
     model_version = _model_version_label(model)
     records = _snapshot_records(
         df, current_season, run_type, run_date, target_game_date, model, pg_dsn
     )
+    return publish_prediction_snapshot(
+        conn, records=records, current_season=current_season, run_date=run_date,
+        run_type=run_type, etl_run_id=etl_run_id, notes=notes, model_version=model_version,
+    )
+
+
+def publish_prediction_snapshot(
+    conn,
+    *,
+    records: list[dict[str, Any]],
+    current_season: int,
+    run_date: date,
+    run_type: str,
+    etl_run_id: str,
+    notes: str | None,
+    model_version: str,
+) -> tuple[uuid.UUID, int, str]:
+    run_id = uuid.uuid4()
+    print(f"Prediction run id: {run_id}")
+    print(f"Run date/type: {run_date} / {run_type}")
     if not records:
         print("No games eligible for a prediction snapshot.")
         return run_id, 0, "skipped"

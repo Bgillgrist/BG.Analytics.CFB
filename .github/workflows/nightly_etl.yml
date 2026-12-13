@@ -11,6 +11,10 @@ on:
         required: false
         type: string
         default: ""
+      ensure_game_coverage:
+        description: Backfill missing predictions from 2021 and verify upcoming coverage
+        type: boolean
+        default: false
       game_predictions_only:
         description: "Run only the game prediction snapshot job"
         type: boolean
@@ -49,7 +53,7 @@ jobs:
           pip install -r etl/requirements.txt
 
       - name: Run nightly season refresh
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -57,7 +61,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_current_season
 
       - name: Update team advanced season stats
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -65,7 +69,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_team_advanced_stats
 
       - name: Update team advanced game stats
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -73,7 +77,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_team_advanced_game_stats
 
       - name: Update rankings
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -81,7 +85,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_rankings
 
       - name: Update betting odds table
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -89,7 +93,7 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_betting_odds
 
       - name: Update FPI ratings table
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -97,14 +101,14 @@ jobs:
         run: python -m etl.jobs.nightly_data_updates.update_fpi
 
       - name: Update TeamRankings predictive ratings table
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           SEASON: ${{ github.event.inputs.season }}
         run: python -m etl.jobs.nightly_data_updates.update_teamrankings_predictive
 
       - name: Update transfer portal table
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
@@ -135,10 +139,16 @@ jobs:
           SEASON: ${{ github.event.inputs.season }}
           GAME_PREDICTION_RUN_TYPE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prediction_run_type || 'nightly' }}
           GAME_PREDICTION_MODEL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.game_prediction_model || 'ridge' }}
-        run: python -m etl.jobs.prediction_updates.update_game_predictions_full
+          ENSURE_GAME_COVERAGE: ${{ github.event_name == 'workflow_dispatch' && inputs.ensure_game_coverage || false }}
+        run: |
+          if [[ "$ENSURE_GAME_COVERAGE" == "true" ]]; then
+            python -m etl.jobs.prediction_updates.ensure_prediction_coverage
+          else
+            python -m etl.jobs.prediction_updates.update_game_predictions_full
+          fi
 
       - name: Update team rating snapshots
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           SEASON: ${{ github.event.inputs.season }}
@@ -146,7 +156,7 @@ jobs:
         run: python -m etl.jobs.prediction_updates.update_team_ratings_full
 
       - name: Update ranking projection snapshots
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           SEASON: ${{ github.event.inputs.season }}
@@ -154,7 +164,7 @@ jobs:
         run: python -m etl.jobs.prediction_updates.update_ranking_projections
 
       - name: Update season prediction snapshots
-        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.game_predictions_only }}
+        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.game_predictions_only && !inputs.ensure_game_coverage) }}
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
           SEASON: ${{ github.event.inputs.season }}

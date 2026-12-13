@@ -17,7 +17,7 @@ MODEL_DIR = Path(__file__).resolve().with_name("ridge_2027")
 CACHE = Path(os.getenv("BG_RIDGE_CACHE_DIR", ".ridge-cfbd-cache")).resolve()
 
 
-def run_ridge(dsn: str, season: int, as_of: date) -> pd.DataFrame:
+def run_ridge(dsn: str, season: int, as_of: date, *, history: bool = False) -> pd.DataFrame:
     pg_options = conninfo_to_dict(dsn)
     env = os.environ.copy()
     for key in ("host", "port", "dbname", "user", "password", "sslmode", "channel_binding"):
@@ -28,8 +28,11 @@ def run_ridge(dsn: str, season: int, as_of: date) -> pd.DataFrame:
             env[name] = str(pg_options[key])
     with tempfile.TemporaryDirectory(prefix="bg-ridge-") as workspace:
         result = Path(workspace) / "ridge.csv"
+        args = ["Rscript", "run.R", str(season), as_of.isoformat(), str(result), str(CACHE)]
+        if history:
+            args.append("history")
         subprocess.run(
-            ["Rscript", "run.R", str(season), as_of.isoformat(), str(result), str(CACHE)],
+            args,
             cwd=MODEL_DIR,
             env=env,
             check=True,

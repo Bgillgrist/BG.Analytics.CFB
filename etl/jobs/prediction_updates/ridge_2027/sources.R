@@ -3,7 +3,7 @@ library(data.table)
 normalize_team <- function(x) gsub("[^a-z0-9]","",tolower(x))
 mean_available <- function(x) if(any(is.finite(x))) mean(x[is.finite(x)]) else NA_real_
 
-pull_neon <- function(end_year,start_year=2015L,as_of) {
+pull_neon <- function(end_year,start_year=2015L,as_of,allow_tbd_history=FALSE) {
   stopifnot(is.finite(end_year),is.finite(start_year),end_year>=start_year)
   db <- DBI::dbConnect(RPostgres::Postgres())
   on.exit(DBI::dbDisconnect(db))
@@ -21,7 +21,7 @@ pull_neon <- function(end_year,start_year=2015L,as_of) {
   stopifnot(!anyDuplicated(games$game_id))
   games[, day:=as.IDate(as.Date(kickoff,tz="America/New_York"))]
   games[, actual_day:=day]
-  games[, valid_result:=completed & !time_tbd & is.finite(homepoints) & is.finite(awaypoints) &
+  games[, valid_result:=completed & (!time_tbd | allow_tbd_history) & is.finite(homepoints) & is.finite(awaypoints) &
                           homepoints>=0 & awaypoints>=0 & homepoints!=awaypoints &
                           (season<end_year | day<as_of)]
   games <- games[season==end_year | valid_result]
@@ -102,8 +102,8 @@ new_cfbd_reader <- function(cache="cache",limit=400L,active_season) {
   }
 }
 
-pull_coach_changes <- function(d,read_cfbd) {
-  coaches <- rbindlist(lapply(sort(unique(d$season)),function(year) {
+pull_coach_changes <- function(d,read_cfbd,max_year=max(d$season)) {
+  coaches <- rbindlist(lapply(sort(unique(d$season[d$season<=max_year])),function(year) {
     rows <- read_cfbd("coaches",list(year=year))
     rbindlist(lapply(rows,function(coach) {
       if(is.null(coach$hireDate)||is.null(coach$id)) return(NULL)
