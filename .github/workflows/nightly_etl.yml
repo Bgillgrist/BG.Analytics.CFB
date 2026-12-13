@@ -11,6 +11,14 @@ on:
         required: false
         type: string
         default: ""
+      game_prediction_model:
+        description: "Model for game snapshots"
+        required: false
+        type: choice
+        default: ridge
+        options:
+          - ridge
+          - legacy
       prediction_run_type:
         description: "Prediction snapshot run type for manual workflow runs."
         required: false
@@ -91,11 +99,30 @@ jobs:
           SEASON: ${{ github.event.inputs.season }}
         run: python -m etl.jobs.nightly_data_updates.update_transfer_portal
 
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - name: Install ridge model R packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libpq-dev libcurl4-openssl-dev
+          Rscript -e 'install.packages(c("data.table", "DBI", "RPostgres", "httr2", "jsonlite"), repos="https://cloud.r-project.org")'
+
+      - name: Cache CFBD data for ridge forecasting
+        uses: actions/cache@v4
+        with:
+          path: .ridge-cfbd-cache
+          key: ridge-cfbd-v1-${{ github.run_id }}
+          restore-keys: ridge-cfbd-v1-
+
       - name: Update full game prediction snapshots
         env:
           PG_DSN: ${{ secrets.PG_DSN }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
           SEASON: ${{ github.event.inputs.season }}
           GAME_PREDICTION_RUN_TYPE: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.prediction_run_type || 'nightly' }}
+          GAME_PREDICTION_MODEL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.game_prediction_model || 'ridge' }}
         run: python -m etl.jobs.prediction_updates.update_game_predictions_full
 
       - name: Update team rating snapshots

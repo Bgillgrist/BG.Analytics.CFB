@@ -16,7 +16,7 @@ For dashboard work, the safest default is:
 
 1. Read the latest `status = 'success'` run for a season and run type.
 2. Join that run to `game_predictions_full`.
-3. Use `homewinprob`, `awaywinprob`, `homespread`, `awayspread`, and `totalpred` as the prediction outputs.
+3. Use `homewinprob`, `awaywinprob`, `homespread`, and `awayspread` as the prediction outputs. New ridge runs leave `totalpred` null.
 4. Treat `homepoints` and `awaypoints` as final scores when present; they may be filled after the original prediction snapshot.
 
 ## Active ETL Entry Point
@@ -42,6 +42,16 @@ Manual workflow dispatch exposes:
 - `prediction_run_type`: `manual` or `backfill`.
 
 Scheduled nightly runs set `GAME_PREDICTION_RUN_TYPE=nightly`. Manual dispatch sets it to the selected value.
+
+### BG.2027.Ridge
+
+The default snapshot scorer predicts FBS-vs-FBS margins using the frozen 60-feature ridge recipe in `etl/jobs/prediction_updates/ridge_2027`. It fits on earlier seasons using a five-season weighting half-life and L2 penalty 450. A second regression fits margin errors from earlier out-of-sample forecasts. A symmetric logistic conversion fitted on prior calibrated margins gives the home win probability, and the away probability is its complement. Home spread is the negative of the predicted home margin.
+
+The scorer reads Neon game data, talent and advanced game stats, plus CFBD coach and drive data. Pregame histories exclude results on or after the earlier of the target's Eastern calendar date or snapshot cutoff. Advanced-stat fallback and scaling use each training fold. The scheduled workflow installs R dependencies and caches CFBD results. Local runs require R with `data.table`, `DBI`, `RPostgres`, `httr2`, and `jsonlite` alongside the Python ETL requirements and configured Neon/CFBD credentials.
+
+A successful ridge run has model version `BG.2027.Ridge`. FBS details use that same label. The legacy FCS model still supplies predictions for FCS matchups required by the season simulator, and those details keep their legacy labels. All new details in a ridge run have SQL NULL totals. Historical prediction rows are retained.
+
+Select `legacy` at manual workflow dispatch or set `GAME_PREDICTION_MODEL=legacy` to run the previous full XGBoost snapshot pipeline. The original implementation is also available at commit `3c967c0246bc30f1ae448d32a4321fcf7fec6b43`. The live-source refit uses the CFBD coaching data it pulls. Revisions or changes in historical drive and coach coverage can produce predictions that differ from the frozen research backtest.
 
 ## Tables
 
@@ -84,7 +94,7 @@ Important fields:
 - `created_at`: when the run metadata row was created in the database.
 - `completed_at`: when the run was marked `success`, `duplicate`, or `failed`.
 - `status`: one of `running`, `success`, `duplicate`, or `failed`.
-- `model_version`: currently a combined label of the row-level XGBoost model labels.
+- `model_version`: `BG.2027.Ridge` for ridge runs, or the combined label for a legacy run.
 - `prediction_hash`: SHA-256 hash of the canonical prediction payload for the run. Used to detect duplicate snapshots.
 - `duplicate_of_run_id`: populated when this run produced the same prediction hash as the latest comparable successful run.
 - `row_count`: number of game predictions prepared for the run, even if the run later becomes a duplicate.
@@ -154,10 +164,10 @@ Important fields:
 - `awaypoints`: actual final away points when known. Same behavior as `homepoints`.
 - `homespread`: model prediction for the home team spread from a betting-display perspective. Positive means the home team is projected as the underdog by that many points; negative means the home team is projected as the favorite by that many points.
 - `awayspread`: exact opposite of `homespread`.
-- `totalpred`: model prediction for total points in the game.
+- `totalpred`: model prediction for total points in legacy rows. Ridge runs store SQL NULL.
 - `homewinprob`: model probability that the home team wins, from `0.0` to `1.0`.
 - `awaywinprob`: exact complement of `homewinprob`, calculated as `1.0 - homewinprob`.
-- `model_version`: row-level model version label. Currently one of the FBS/FCS XGBoost labels.
+- `model_version`: row-level version, either `BG.2027.Ridge` or the corresponding legacy XGBoost label.
 - `prediction_type`: `FBS` or `FCS`. `FCS` means at least one team in the game is classified as FCS.
 - `prediction_row_hash`: SHA-256 hash of the canonical row payload, excluding final scores.
 - `created_at`: database insert timestamp for the detail row.
@@ -551,7 +561,7 @@ Dashboard interpretation:
 
 FCS games are included when one side is FBS and the other side is FCS. Pure FCS-vs-FCS games are not included by the modeling query. FCS games are modeled from the FBS team's perspective, then converted back into the same home/away dashboard fields.
 
-## Modeling Inputs
+## Legacy Modeling Inputs
 
 The modeling table pulls data from these Neon tables:
 
@@ -600,7 +610,7 @@ The FCS model family uses only the FBS team's features:
 
 Spread-aware FCS win/margin models also use `fbs_spread`, which converts the home spread into the FBS team's perspective. Total-aware FCS total models also use `avg_over_under`.
 
-## Modeling Strategy
+## Legacy Modeling Strategy
 
 The job trains 12 XGBoost models:
 

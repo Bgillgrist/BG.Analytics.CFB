@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Train game prediction models from Neon data and append changed full snapshots.
+Append changed full snapshots from the ridge model and legacy FCS coverage.
 
-This job intentionally leaves public.game_predictions untouched. It reuses the
-modeling, training, scoring, and record-shaping functions from
-etl.jobs.prediction_updates.update_game_predictions so the model output stays identical.
+The original XGBoost snapshot path remains available through
+GAME_PREDICTION_MODEL=legacy. This job leaves public.game_predictions untouched.
 """
 
 from __future__ import annotations
@@ -30,6 +29,9 @@ from etl.jobs.prediction_updates.update_game_predictions import (
     score_current_season,
     train_models_for_mask,
 )
+
+
+from etl.jobs.prediction_updates import ridge_game_predictions
 
 
 RUN_TYPE_ENV = "GAME_PREDICTION_RUN_TYPE"
@@ -272,8 +274,12 @@ def _run_type_from_env() -> str:
     return os.getenv(RUN_TYPE_ENV, "nightly").strip().lower() or "nightly"
 
 
-def _model_version_label() -> str:
-    return "+".join(MODEL_VERSION_LABELS)
+def _model_version_label(model: str = "ridge") -> str:
+    if model == "legacy":
+        return "+".join(MODEL_VERSION_LABELS)
+    if model != "ridge":
+        raise ValueError("GAME_PREDICTION_MODEL must be ridge or legacy.")
+    return ridge_game_predictions.MODEL_VERSION
 
 
 def _as_of_training_mask(df, current_season: int, as_of_date: date):
@@ -484,6 +490,7 @@ def create_run(
     row_count: int,
     fcs_count: int,
     notes: str | None,
+    model_version: str,
 ) -> None:
     with conn.cursor() as cur:
         cur.execute(
@@ -494,7 +501,7 @@ def create_run(
                 "run_date": run_date,
                 "run_type": run_type,
                 "etl_run_id": etl_run_id,
-                "model_version": _model_version_label(),
+                "model_version": model_version,
                 "row_count": row_count,
                 "fcs_count": fcs_count,
                 "notes": notes,
@@ -554,6 +561,37 @@ def write_duplicate_run(
     conn.commit()
 
 
+def _snapshot_records(df, season, run_type, run_date, target_game_date, model, pg_dsn):
+    if model == "legacy":
+        bundle, modeled = train_models_as_of(df, season, run_date)
+        scored = score_current_season(bundle, modeled, season, run_date=run_date)
+        return prediction_records(
+            filter_predictions_for_run_type(scored, run_type, run_date, target_game_date)
+        )
+
+    current = df[pd.to_numeric(df["season"], errors="coerce").eq(season)]
+    target = filter_predictions_for_run_type(current, run_type, run_date, target_game_date)
+    is_fbs = target["homeclassification"].eq("fbs") & target["awayclassification"].eq("fbs")
+    records = []
+    if is_fbs.any():
+        if not pg_dsn:
+            raise ValueError("The ridge job requires a database connection string.")
+        forecasts = ridge_game_predictions.run_ridge(pg_dsn, season, run_date)
+        records = ridge_game_predictions.ridge_records(target[is_fbs], forecasts)
+    if (~is_fbs).any():
+        # The season simulator requires a forecast for each scheduled FCS matchup.
+        # Keep the existing FCS model and its row version because ridge is FBS-only.
+        bundle, modeled = train_models_as_of(df, season, run_date)
+        scored = score_current_season(bundle, modeled, season, run_date=run_date)
+        fcs_ids = set(target.loc[~is_fbs, "id"].astype(str))
+        fcs = scored[scored["id"].astype(str).isin(fcs_ids)].copy()
+        if set(fcs["id"].astype(str)) != fcs_ids or not fcs["homewinprob"].notna().all():
+            raise ValueError("Legacy FCS predictions do not cover the requested matchups.")
+        fcs["totalpred"] = None
+        records.extend(prediction_records(fcs))
+    return records
+
+
 def process_prediction_snapshot(
     conn,
     *,
@@ -564,6 +602,8 @@ def process_prediction_snapshot(
     etl_run_id: str,
     notes: str | None,
     target_game_date: date | None = None,
+    model: str = "ridge",
+    pg_dsn: str | None = None,
 ) -> tuple[uuid.UUID, int, str]:
     run_id = uuid.uuid4()
     print(f"Prediction run id: {run_id}")
@@ -571,17 +611,15 @@ def process_prediction_snapshot(
     if target_game_date is not None:
         print(f"Backfill target game date: {target_game_date}")
 
-    model_bundle, modeled_df = train_models_as_of(df, current_season, run_date)
-    preds = score_current_season(model_bundle, modeled_df, current_season, run_date=run_date)
-    preds = filter_predictions_for_run_type(
-        preds,
-        run_type,
-        run_date,
-        target_game_date=target_game_date,
+    model_version = _model_version_label(model)
+    records = _snapshot_records(
+        df, current_season, run_type, run_date, target_game_date, model, pg_dsn
     )
-    records = prediction_records(preds)
+    if not records:
+        print("No games eligible for a prediction snapshot.")
+        return run_id, 0, "skipped"
     records, prediction_hash = add_prediction_hashes(records)
-    fcs_count = int(preds["prediction_type"].eq(FCS_PREDICTION_TYPE).sum())
+    fcs_count = sum(record["prediction_type"] == FCS_PREDICTION_TYPE for record in records)
     print(
         f"Prepared {len(records)} game-level predictions for season {current_season} "
         f"({fcs_count} FCS flagged)."
@@ -598,6 +636,7 @@ def process_prediction_snapshot(
         row_count=len(records),
         fcs_count=fcs_count,
         notes=notes,
+        model_version=model_version,
     )
 
     try:
@@ -651,6 +690,8 @@ def main() -> None:
     run_date_was_supplied = _run_date_was_supplied()
     run_type = _run_type_from_env()
     notes = os.getenv(NOTES_ENV, "").strip() or None
+    model = os.getenv("GAME_PREDICTION_MODEL", "ridge").strip().lower()
+    _model_version_label(model)
 
     print("Connecting to database...")
     with psycopg.connect(cfg.pg_dsn) as conn:
@@ -682,6 +723,8 @@ def main() -> None:
                     etl_run_id=cfg.run_id,
                     notes=notes,
                     target_game_date=game_date,
+                    model=model,
+                    pg_dsn=cfg.pg_dsn,
                 )
                 total_inserted += inserted_count
             print(f"Finished season backfill; inserted {total_inserted} prediction rows.")
@@ -695,6 +738,8 @@ def main() -> None:
             run_type=run_type,
             etl_run_id=cfg.run_id,
             notes=notes,
+            model=model,
+            pg_dsn=cfg.pg_dsn,
         )
 
 
